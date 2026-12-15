@@ -81,7 +81,7 @@ export default function HomePage() {
         </main>
 
         <footer className="relative z-10 text-center py-6 text-sm text-dark">
-            Hecho por Grupo 12 · NoteApp 2026 · ADR
+            Hecho por SLG - 2026
         </footer>
     </div>
     )
