@@ -6,7 +6,6 @@ import com.hirelens.noteapp.repositories.UserRepository;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
@@ -18,14 +17,16 @@ public class DataInitializer implements CommandLineRunner {
     private static final Logger log = LoggerFactory.getLogger(DataInitializer.class);
     private static final String ADMIN_EMAIL = "admin@noteapp.com";
 
-    @Autowired
-    private UserRepository userRepository;
+    private final UserRepository userRepository;
+    private final BCryptPasswordEncoder passwordEncoder;
+    private final String adminPassword;
 
-    @Autowired
-    private BCryptPasswordEncoder passwordEncoder;
-
-    @Value("${app.admin.password:}")
-    private String adminPassword;
+    public DataInitializer(UserRepository userRepository, BCryptPasswordEncoder passwordEncoder,
+                           @Value("${app.admin.password:}") String adminPassword) {
+        this.userRepository = userRepository;
+        this.passwordEncoder = passwordEncoder;
+        this.adminPassword = adminPassword;
+    }
 
     @Override
     public void run(String... args) {

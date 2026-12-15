@@ -3,7 +3,9 @@ package com.hirelens.noteapp.security;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.cookie;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -62,7 +64,7 @@ class AuthIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"nickname\":\"neo\",\"email\":\"neo@x.com\",\"password\":\"secret12\",\"passwordConfirm\":\"secret12\"}"))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.token").isNotEmpty())
+                .andExpect(cookie().exists("noteapp_test_token"))
                 .andExpect(jsonPath("$.user.email").value("neo@x.com"))
                 .andExpect(jsonPath("$.user.role").value("USER"));
     }
@@ -85,7 +87,7 @@ class AuthIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"email\":\"morpheus@x.com\",\"password\":\"secret12\"}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.token").isNotEmpty());
+                .andExpect(cookie().exists("noteapp_test_token"));
 
         mockMvc.perform(post("/api/users/login").header("X-Real-IP", "10.0.0.4")
                 .contentType(MediaType.APPLICATION_JSON)
@@ -139,7 +141,7 @@ class AuthIntegrationTest {
     void cannotDeleteAnotherUsersNoteViaOwnPath() throws Exception {
         User a = createUser("owner", "owner@x.com");
         User b = createUser("attacker", "attacker@x.com");
-        Note noteOfA = noteService.createNote(new NoteDTONew("secreto", "contenido"), a);
+        Note noteOfA = noteService.createNote(a.getId(), new NoteDTONew("secreto", "contenido"));
 
         mockMvc.perform(delete("/api/notes/users/{userId}/notes/{noteId}", b.getId(), noteOfA.getId())
                 .header("X-Real-IP", "10.0.0.9")
@@ -147,5 +149,26 @@ class AuthIntegrationTest {
                 .andExpect(status().isNotFound());
 
         assertThat(noteRepository.findById(noteOfA.getId())).isPresent();
+    }
+
+    @Test
+    void changingOwnPasswordRequiresCurrentOneButAdminCanResetOthers() throws Exception {
+        User user = createUser("tank", "tank@x.com");
+        User admin = createAdmin("oracle", "oracle@x.com");
+        String withoutCurrent = "{\"password\":\"newsecret\",\"passwordConfirm\":\"newsecret\"}";
+
+        mockMvc.perform(patch("/api/users/{id}/password", user.getId()).header("Authorization", bearer(user))
+                .contentType(MediaType.APPLICATION_JSON).content(withoutCurrent))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(patch("/api/users/{id}/password", user.getId()).header("Authorization", bearer(user))
+                .contentType(MediaType.APPLICATION_JSON).content("{\"password\":\"\",\"passwordConfirm\":\"\"}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(patch("/api/users/{id}/password", user.getId()).header("Authorization", bearer(user))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"currentPassword\":\"secret12\",\"password\":\"newsecret\",\"passwordConfirm\":\"newsecret\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(patch("/api/users/{id}/password", user.getId()).header("Authorization", bearer(admin))
+                .contentType(MediaType.APPLICATION_JSON).content(withoutCurrent))
+                .andExpect(status().isOk());
     }
 }

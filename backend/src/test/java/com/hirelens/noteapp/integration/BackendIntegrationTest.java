@@ -6,6 +6,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.cookie;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -16,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.data.domain.Pageable;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -60,35 +62,35 @@ class BackendIntegrationTest {
                                 {
                                   "nickname": "natalia",
                                   "email": "natalia@mail.com",
-                                  "password": "secret",
-                                  "passwordConfirm": "secret"
+                                  "password": "secret12",
+                                  "passwordConfirm": "secret12"
                                 }
                                 """))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.token").isNotEmpty())
+                .andExpect(cookie().exists("noteapp_test_token"))
                 .andExpect(jsonPath("$.user.nickname").value("natalia"))
                 .andExpect(jsonPath("$.user.email").value("natalia@mail.com"));
 
         User persistedUser = userRepository.findByEmail("natalia@mail.com").orElseThrow();
         assertThat(persistedUser.getNickname()).isEqualTo("natalia");
         assertThat(persistedUser.getRole()).isEqualTo(Role.USER);
-        assertThat(persistedUser.getPassword()).isNotEqualTo("secret");
+        assertThat(persistedUser.getPassword()).isNotEqualTo("secret12");
     }
 
     @Test
     void loginUsesPersistedUserForSuccessAndInvalidCredentials() throws Exception {
-        registerUser("natalia", "natalia@mail.com", "secret");
+        registerUser("natalia", "natalia@mail.com", "secret12");
 
         mockMvc.perform(post("/api/users/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
                                   "email": "natalia@mail.com",
-                                  "password": "secret"
+                                  "password": "secret12"
                                 }
                                 """))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.token").isNotEmpty())
+                .andExpect(cookie().exists("noteapp_test_token"))
                 .andExpect(jsonPath("$.user.nickname").value("natalia"))
                 .andExpect(jsonPath("$.user.email").value("natalia@mail.com"))
                 .andExpect(jsonPath("$.user.role").value("USER"));
@@ -108,7 +110,7 @@ class BackendIntegrationTest {
 
     @Test
     void noteFlowCreatesListsEditsAndTogglesPersistedNote() throws Exception {
-        User user = registerUser("natalia", "natalia@mail.com", "secret");
+        User user = registerUser("natalia", "natalia@mail.com", "secret12");
 
         mockMvc.perform(post("/api/notes/users/{userId}/notes", user.getId())
                         .header("Authorization", bearer(user))
@@ -124,7 +126,7 @@ class BackendIntegrationTest {
                 .andExpect(jsonPath("$.content").value("Contenido inicial"))
                 .andExpect(jsonPath("$.active").value(true));
 
-        List<Note> persistedNotes = noteRepository.findByUserId(user.getId());
+        List<Note> persistedNotes = noteRepository.findByUserId(user.getId(), Pageable.unpaged()).getContent();
         assertThat(persistedNotes).hasSize(1);
         Note note = persistedNotes.get(0);
         assertThat(note.getCreatedAt()).isNotNull();
@@ -133,8 +135,8 @@ class BackendIntegrationTest {
                         .param("active", "true")
                         .header("Authorization", bearer(user)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$[0].id").value(note.getId()))
-                .andExpect(jsonPath("$[0].title").value("Titulo inicial"));
+                .andExpect(jsonPath("$.content[0].id").value(note.getId()))
+                .andExpect(jsonPath("$.content[0].title").value("Titulo inicial"));
 
         mockMvc.perform(put("/api/notes/users/{userId}/notes/{noteId}", user.getId(), note.getId())
                         .header("Authorization", bearer(user))
@@ -166,14 +168,14 @@ class BackendIntegrationTest {
                         .param("active", "false")
                         .header("Authorization", bearer(user)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$[0].id").value(note.getId()))
-                .andExpect(jsonPath("$[0].active").value(false));
+                .andExpect(jsonPath("$.content[0].id").value(note.getId()))
+                .andExpect(jsonPath("$.content[0].active").value(false));
     }
 
     @Test
     void nonOwnerCannotAccessNotesThroughAnotherUsersPath() throws Exception {
-        User owner = registerUser("owner", "owner@mail.com", "secret");
-        User requester = registerUser("requester", "requester@mail.com", "secret");
+        User owner = registerUser("owner", "owner@mail.com", "secret12");
+        User requester = registerUser("requester", "requester@mail.com", "secret12");
         Note note = createNote(owner, "Privada", "Contenido privado");
 
         mockMvc.perform(get("/api/notes/users/{userId}/notes/{noteId}", owner.getId(), note.getId())
@@ -185,8 +187,8 @@ class BackendIntegrationTest {
 
     @Test
     void nonOwnerCannotOperateOwnedNoteUsingOwnPath() throws Exception {
-        User owner = registerUser("owner", "owner@mail.com", "secret");
-        User requester = registerUser("requester", "requester@mail.com", "secret");
+        User owner = registerUser("owner", "owner@mail.com", "secret12");
+        User requester = registerUser("requester", "requester@mail.com", "secret12");
         Note note = createNote(owner, "Privada", "Contenido privado");
 
         // El path apunta al propio usuario (pasa @PreAuthorize) pero la nota es de otro dueño:
@@ -221,6 +223,43 @@ class BackendIntegrationTest {
         assertThat(persistedNote.getContent()).isEqualTo("Contenido privado");
     }
 
+    @Test
+    void listingIsPagedNewestFirstAndCapsPageSize() throws Exception {
+        User user = registerUser("natalia", "natalia@mail.com", "secret12");
+        for (int i = 1; i <= 13; i++) {
+            createNote(user, "Nota " + i, "Contenido");
+        }
+
+        mockMvc.perform(get("/api/notes/users/{userId}/active", user.getId()).param("active", "true")
+                        .header("Authorization", bearer(user)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(12))
+                .andExpect(jsonPath("$.content[0].title").value("Nota 13"))
+                .andExpect(jsonPath("$.totalElements").value(13))
+                .andExpect(jsonPath("$.totalPages").value(2));
+
+        mockMvc.perform(get("/api/notes/users/{userId}/active", user.getId()).param("size", "9999")
+                        .header("Authorization", bearer(user)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.size").value(50));
+    }
+
+    @Test
+    void userDetailExposesOnlyPublicFieldsAndAccountCanBeDeleted() throws Exception {
+        User user = registerUser("natalia", "natalia@mail.com", "secret12");
+        createNote(user, "Titulo", "Contenido");
+
+        mockMvc.perform(get("/api/users/{id}", user.getId()).header("Authorization", bearer(user)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.email").value("natalia@mail.com"))
+                .andExpect(jsonPath("$.password").doesNotExist())
+                .andExpect(jsonPath("$.notes").doesNotExist());
+
+        mockMvc.perform(delete("/api/users/{id}", user.getId()).header("Authorization", bearer(user)))
+                .andExpect(status().isNoContent());
+        assertThat(noteRepository.count()).isZero();
+    }
+
     private User registerUser(String nickname, String email, String password) throws Exception {
         mockMvc.perform(post("/api/users/register")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -249,6 +288,6 @@ class BackendIntegrationTest {
                                 """.formatted(title, content)))
                 .andExpect(status().isCreated());
 
-        return noteRepository.findByUserId(user.getId()).get(0);
+        return noteRepository.findByUserId(user.getId(), Pageable.unpaged()).getContent().get(0);
     }
 }

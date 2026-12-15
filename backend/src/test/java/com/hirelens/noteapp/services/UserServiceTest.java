@@ -3,6 +3,7 @@ package com.hirelens.noteapp.services;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -18,9 +19,10 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 
 import com.hirelens.noteapp.dto.UserDTO;
+import com.hirelens.noteapp.dto.UserDTOPass;
 import com.hirelens.noteapp.enums.Role;
+import com.hirelens.noteapp.exceptions.BusinessException;
 import com.hirelens.noteapp.models.User;
-import com.hirelens.noteapp.repositories.NoteRepository;
 import com.hirelens.noteapp.repositories.UserRepository;
 
 @ExtendWith(MockitoExtension.class)
@@ -28,9 +30,6 @@ class UserServiceTest {
 
     @Mock
     private UserRepository userRepository;
-
-    @Mock
-    private NoteRepository noteRepository;
 
     @Mock
     private BCryptPasswordEncoder passwordEncoder;
@@ -74,7 +73,7 @@ class UserServiceTest {
                 .isInstanceOf(RuntimeException.class)
                 .hasMessageContaining("Nickname ya en uso");
 
-        verify(passwordEncoder, never()).encode(any());
+        verify(passwordEncoder, never()).encode("secret");
         verify(userRepository, never()).save(any());
     }
 
@@ -90,7 +89,7 @@ class UserServiceTest {
                 .isInstanceOf(RuntimeException.class)
                 .hasMessageContaining("Email ya en uso");
 
-        verify(passwordEncoder, never()).encode(any());
+        verify(passwordEncoder, never()).encode("secret");
         verify(userRepository, never()).save(any());
     }
 
@@ -105,7 +104,7 @@ class UserServiceTest {
                 .isInstanceOf(RuntimeException.class)
                 .hasMessage("Las contraseñas no coinciden");
 
-        verify(passwordEncoder, never()).encode(any());
+        verify(passwordEncoder, never()).encode("secret");
         verify(userRepository, never()).save(any());
     }
 
@@ -140,6 +139,33 @@ class UserServiceTest {
         Optional<User> authenticated = userService.authenticate("missing@mail.com", "secret");
 
         assertThat(authenticated).isEmpty();
-        verify(passwordEncoder, never()).matches(any(), any());
+        // Igual se compara contra un hash señuelo, para no revelar por tiempo que el email no existe.
+        verify(passwordEncoder).matches(eq("secret"), any());
+    }
+
+    @Test
+    void changePasswordRejectsWrongCurrentPassword() {
+        User existingUser = new User(1L, "natalia", "natalia@mail.com", "encoded", Role.USER, java.util.List.of());
+        when(userRepository.findById(1L)).thenReturn(Optional.of(existingUser));
+        when(passwordEncoder.matches("wrong", "encoded")).thenReturn(false);
+
+        assertThatThrownBy(() -> userService.changePassword(1L, new UserDTOPass("wrong", "newsecret", "newsecret"), true))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("La contraseña actual es incorrecta");
+
+        verify(userRepository, never()).save(any());
+    }
+
+    @Test
+    void changePasswordUpdatesHashWithCurrentPassword() {
+        User existingUser = new User(1L, "natalia", "natalia@mail.com", "encoded", Role.USER, java.util.List.of());
+        when(userRepository.findById(1L)).thenReturn(Optional.of(existingUser));
+        when(passwordEncoder.matches("secret", "encoded")).thenReturn(true);
+        when(passwordEncoder.encode("newsecret")).thenReturn("new-encoded");
+
+        userService.changePassword(1L, new UserDTOPass("secret", "newsecret", "newsecret"), true);
+
+        assertThat(existingUser.getPassword()).isEqualTo("new-encoded");
+        verify(userRepository).save(existingUser);
     }
 }
