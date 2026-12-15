@@ -1,3 +1,76 @@
+// Espera a que db, backend y frontend del stack respondan; si alguno falla, vuelca sus logs y corta el pipeline.
+def healthCheck(String label, String project, String envFile, String backendPort, String frontendPort) {
+    withEnv([
+        "HC_LABEL=${label}", "HC_PROJECT=${project}", "HC_ENV_FILE=${envFile}",
+        "HC_BACKEND_PORT=${backendPort}", "HC_FRONTEND_PORT=${frontendPort}"
+    ]) {
+        powershell '''
+            $ErrorActionPreference = 'Stop'
+            $compose = @('--env-file', $env:HC_ENV_FILE, '-p', $env:HC_PROJECT, '-f', 'backend/docker-compose.yaml', '-f', 'frontend/docker-compose.yml')
+
+            docker compose @compose ps
+            if ($LASTEXITCODE -ne 0) { throw "No se pudo consultar el stack $env:HC_LABEL." }
+
+            $running = @(docker compose @compose ps --services --status running)
+            foreach ($service in @('db', 'backend', 'frontend')) {
+                if ($running -notcontains $service) {
+                    docker compose @compose logs --tail=100
+                    throw "El servicio $env:HC_LABEL $service no está ejecutándose."
+                }
+            }
+
+            $dbContainer = docker compose @compose ps -q db
+            if ([string]::IsNullOrWhiteSpace($dbContainer)) {
+                docker compose @compose logs --tail=100 db
+                throw "No se pudo identificar el contenedor MySQL $env:HC_LABEL."
+            }
+
+            $healthy = $false
+            for ($attempt = 1; $attempt -le 30; $attempt++) {
+                $status = docker inspect --format='{{.State.Health.Status}}' $dbContainer 2>$null
+                if ($status -eq 'healthy') { $healthy = $true; break }
+                Start-Sleep -Seconds 2
+            }
+            if (-not $healthy) {
+                docker compose @compose logs --tail=100 db
+                throw "MySQL $env:HC_LABEL no alcanzó el estado healthy."
+            }
+
+            $backendReady = $false
+            for ($attempt = 1; $attempt -le 30; $attempt++) {
+                try {
+                    Invoke-WebRequest -Uri "http://127.0.0.1:$($env:HC_BACKEND_PORT)/actuator/health" -UseBasicParsing -TimeoutSec 10 | Out-Null
+                    $backendReady = $true
+                    break
+                } catch {
+                    Start-Sleep -Seconds 3
+                }
+            }
+            if (-not $backendReady) {
+                docker compose @compose logs --tail=100 backend
+                throw "El backend $env:HC_LABEL no respondió correctamente por HTTP."
+            }
+
+            $frontendReady = $false
+            for ($attempt = 1; $attempt -le 20; $attempt++) {
+                try {
+                    Invoke-WebRequest -Uri "http://localhost:$($env:HC_FRONTEND_PORT)/" -UseBasicParsing -TimeoutSec 10 | Out-Null
+                    $frontendReady = $true
+                    break
+                } catch {
+                    Start-Sleep -Seconds 3
+                }
+            }
+            if (-not $frontendReady) {
+                docker compose @compose logs --tail=100 frontend
+                throw "El frontend $env:HC_LABEL no respondió correctamente."
+            }
+
+            Write-Host "Health check $env:HC_LABEL de NoteApp completado correctamente."
+        '''
+    }
+}
+
 pipeline {
     // El nodo seleccionado debe ejecutar Windows y tener Git, Docker, Java y Node.js en PATH.
     agent any
@@ -42,8 +115,12 @@ pipeline {
                         rem Precarga jsdom/vitest una vez: con node_modules en frio los forks de Vitest superan su timeout fijo de 60s al arrancar.
                         node --input-type=module -e "await import('jsdom'); await import('vitest'); await import('@testing-library/react')"
                         if errorlevel 1 exit /b %errorlevel%
+                        call npm.cmd run lint
+                        if errorlevel 1 exit /b %errorlevel%
                         call npm.cmd run test:ci
                     '''
+                    // Informativo: un aviso nuevo no debe frenar un deploy. El control bloqueante está en GitHub Actions.
+                    bat(returnStatus: true, script: 'call npm.cmd audit --omit=dev --audit-level=high')
                     script {
                         // En dev/main el build se valida en Docker Build (el Dockerfile corre npm run build).
                         if (!['dev', 'main'].contains(env.BRANCH_NAME)) {
@@ -70,6 +147,8 @@ pipeline {
                     def backendHostPort = isProd ? '8082' : '8080'
                     def frontendHostPort = isProd ? '5174' : '5173'
                     def corsOrigins = "http://localhost:${frontendHostPort}"
+                    // Distinto por ambiente: en localhost los navegadores comparten cookies entre puertos.
+                    def authCookieName = isProd ? 'noteapp_prod_token' : 'noteapp_dev_token'
                     def jwtCredentialId = isProd ? 'noteapp-prod-jwt-secret' : 'noteapp-dev-jwt-secret'
                     def adminCredentialId = isProd ? 'noteapp-prod-admin-password' : 'noteapp-dev-admin-password'
                     def mysqlCredentialId = isProd ? 'noteapp-prod-mysql-root-password' : 'noteapp-dev-mysql-root-password'
@@ -89,6 +168,7 @@ pipeline {
                                 "BACKEND_HOST_PORT=${backendHostPort}",
                                 "FRONTEND_HOST_PORT=${frontendHostPort}",
                                 "APP_CORS_ALLOWED_ORIGINS=${corsOrigins}",
+                                "APP_AUTH_COOKIE_NAME=${authCookieName}",
                                 "APP_ADMIN_PASSWORD=\$env:APP_ADMIN_PASSWORD"
                             )
                             \$utf8NoBom = New-Object System.Text.UTF8Encoding(\$false)
@@ -133,70 +213,7 @@ pipeline {
                 branch 'dev'
             }
             steps {
-                powershell '''
-                    $ErrorActionPreference = 'Stop'
-                    $compose = @('--env-file', 'backend/.env.dev', '-p', 'noteapp-dev', '-f', 'backend/docker-compose.yaml', '-f', 'frontend/docker-compose.yml')
-
-                    docker compose @compose ps
-                    if ($LASTEXITCODE -ne 0) { throw 'No se pudo consultar el stack DEV.' }
-
-                    $running = @(docker compose @compose ps --services --status running)
-                    foreach ($service in @('db', 'backend', 'frontend')) {
-                        if ($running -notcontains $service) {
-                            docker compose @compose logs --tail=100
-                            throw "El servicio DEV $service no está ejecutándose."
-                        }
-                    }
-
-                    $dbContainer = docker compose @compose ps -q db
-                    if ([string]::IsNullOrWhiteSpace($dbContainer)) {
-                        docker compose @compose logs --tail=100 db
-                        throw 'No se pudo identificar el contenedor MySQL DEV.'
-                    }
-
-                    $healthy = $false
-                    for ($attempt = 1; $attempt -le 30; $attempt++) {
-                        $status = docker inspect --format='{{.State.Health.Status}}' $dbContainer 2>$null
-                        if ($status -eq 'healthy') { $healthy = $true; break }
-                        Start-Sleep -Seconds 2
-                    }
-                    if (-not $healthy) {
-                        docker compose @compose logs --tail=100 db
-                        throw 'MySQL DEV no alcanzó el estado healthy.'
-                    }
-
-                    $backendReady = $false
-                    for ($attempt = 1; $attempt -le 30; $attempt++) {
-                        try {
-                            Invoke-WebRequest -Uri 'http://localhost:8080/actuator/health' -UseBasicParsing -TimeoutSec 10 | Out-Null
-                            $backendReady = $true
-                            break
-                        } catch {
-                            Start-Sleep -Seconds 3
-                        }
-                    }
-                    if (-not $backendReady) {
-                        docker compose @compose logs --tail=100 backend
-                        throw 'El backend DEV no respondió correctamente por HTTP.'
-                    }
-
-                    $frontendReady = $false
-                    for ($attempt = 1; $attempt -le 20; $attempt++) {
-                        try {
-                            Invoke-WebRequest -Uri 'http://localhost:5173/' -UseBasicParsing -TimeoutSec 10 | Out-Null
-                            $frontendReady = $true
-                            break
-                        } catch {
-                            Start-Sleep -Seconds 3
-                        }
-                    }
-                    if (-not $frontendReady) {
-                        docker compose @compose logs --tail=100 frontend
-                        throw 'El frontend DEV no respondió correctamente.'
-                    }
-
-                    Write-Host 'Health check DEV de NoteApp completado correctamente.'
-                '''
+                healthCheck('DEV', 'noteapp-dev', 'backend/.env.dev', '8080', '5173')
             }
         }
 
@@ -233,70 +250,7 @@ pipeline {
                 branch 'main'
             }
             steps {
-                powershell '''
-                    $ErrorActionPreference = 'Stop'
-                    $compose = @('--env-file', 'backend/.env.prod', '-p', 'noteapp-prod', '-f', 'backend/docker-compose.yaml', '-f', 'frontend/docker-compose.yml')
-
-                    docker compose @compose ps
-                    if ($LASTEXITCODE -ne 0) { throw 'No se pudo consultar el stack PROD.' }
-
-                    $running = @(docker compose @compose ps --services --status running)
-                    foreach ($service in @('db', 'backend', 'frontend')) {
-                        if ($running -notcontains $service) {
-                            docker compose @compose logs --tail=100
-                            throw "El servicio PROD $service no está ejecutándose."
-                        }
-                    }
-
-                    $dbContainer = docker compose @compose ps -q db
-                    if ([string]::IsNullOrWhiteSpace($dbContainer)) {
-                        docker compose @compose logs --tail=100 db
-                        throw 'No se pudo identificar el contenedor MySQL PROD.'
-                    }
-
-                    $healthy = $false
-                    for ($attempt = 1; $attempt -le 30; $attempt++) {
-                        $status = docker inspect --format='{{.State.Health.Status}}' $dbContainer 2>$null
-                        if ($status -eq 'healthy') { $healthy = $true; break }
-                        Start-Sleep -Seconds 2
-                    }
-                    if (-not $healthy) {
-                        docker compose @compose logs --tail=100 db
-                        throw 'MySQL PROD no alcanzó el estado healthy.'
-                    }
-
-                    $backendReady = $false
-                    for ($attempt = 1; $attempt -le 30; $attempt++) {
-                        try {
-                            Invoke-WebRequest -Uri 'http://localhost:8082/actuator/health' -UseBasicParsing -TimeoutSec 10 | Out-Null
-                            $backendReady = $true
-                            break
-                        } catch {
-                            Start-Sleep -Seconds 3
-                        }
-                    }
-                    if (-not $backendReady) {
-                        docker compose @compose logs --tail=100 backend
-                        throw 'El backend PROD no respondió correctamente por HTTP.'
-                    }
-
-                    $frontendReady = $false
-                    for ($attempt = 1; $attempt -le 20; $attempt++) {
-                        try {
-                            Invoke-WebRequest -Uri 'http://localhost:5174/' -UseBasicParsing -TimeoutSec 10 | Out-Null
-                            $frontendReady = $true
-                            break
-                        } catch {
-                            Start-Sleep -Seconds 3
-                        }
-                    }
-                    if (-not $frontendReady) {
-                        docker compose @compose logs --tail=100 frontend
-                        throw 'El frontend PROD no respondió correctamente.'
-                    }
-
-                    Write-Host 'Health check PROD de NoteApp completado correctamente.'
-                '''
+                healthCheck('PROD', 'noteapp-prod', 'backend/.env.prod', '8082', '5174')
             }
         }
 
@@ -367,6 +321,7 @@ pipeline {
                 } else {
                     bat(returnStatus: true, script: 'docker ps')
                 }
+                bat(returnStatus: true, script: 'del /q backend\\.env.dev backend\\.env.prod 2>nul')
             }
         }
     }
