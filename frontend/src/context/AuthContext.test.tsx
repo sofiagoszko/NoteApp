@@ -1,104 +1,98 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, test } from 'vitest'
+import toast from 'react-hot-toast'
+import { beforeEach, describe, expect, test, vi } from 'vitest'
 
-import { AuthProvider, useAuth } from './AuthContext'
-import type { User } from '../types/User'
+import { request } from '../api/client'
+import { AuthProvider } from './AuthContext'
+import { useAuth } from './useAuth'
 
-const regularUser: User = {
-  id: 1,
-  nickname: 'natalia',
-  email: 'natalia@mail.com',
-  role: 'USER',
-}
+vi.mock('react-hot-toast', () => ({ default: { error: vi.fn(), success: vi.fn() } }))
 
-const adminUser: User = {
-  id: 2,
-  nickname: 'admin',
-  email: 'admin@noteapp.com',
-  role: 'ADMIN',
-}
+const fetchMock = vi.fn()
+const regularUser = { id: 1, nickname: 'natalia', email: 'natalia@mail.com', role: 'USER' as const }
+const ok = (body: unknown) => ({ ok: true, status: 200, json: async () => body })
+const fail = (status: number) => ({ ok: false, status, json: async () => ({ success: false }) })
 
 function AuthConsumer() {
-  const { user, loginUser, logoutUser, isAdmin } = useAuth()
-
+  const { user, loading, loginUser, logoutUser, isAdmin } = useAuth()
   return (
     <div>
+      <span>Loading: {loading ? 'yes' : 'no'}</span>
       <span>User: {user?.nickname ?? 'none'}</span>
       <span>Admin: {isAdmin ? 'yes' : 'no'}</span>
-      <button onClick={() => loginUser(regularUser, 'fake-token')}>Login user</button>
-      <button onClick={() => loginUser(adminUser, 'fake-token')}>Login admin</button>
-      <button onClick={logoutUser}>Logout</button>
+      <button onClick={() => loginUser(regularUser)}>Login</button>
+      <button onClick={() => logoutUser().catch(() => {})}>Logout</button>
+      <button onClick={() => request('/notes').catch(() => {})}>Request</button>
     </div>
   )
 }
 
-function renderAuthContext() {
-  return render(
-    <AuthProvider>
-      <AuthConsumer />
-    </AuthProvider>,
-  )
+async function renderAuthContext() {
+  render(<AuthProvider><AuthConsumer /></AuthProvider>)
+  await screen.findByText('Loading: no')
 }
 
 describe('AuthContext', () => {
   beforeEach(() => {
     localStorage.clear()
+    vi.stubEnv('VITE_BASE_URL', 'http://api.test')
+    vi.stubGlobal('fetch', fetchMock)
+    fetchMock.mockReset()
   })
 
-  test('starts without user when localStorage is empty', () => {
-    renderAuthContext()
+  test('restores the session from the API', async () => {
+    fetchMock.mockResolvedValueOnce(ok({ ...regularUser, nickname: 'admin', role: 'ADMIN' }))
 
-    expect(screen.getByText('User: none')).toBeInTheDocument()
-    expect(screen.getByText('Admin: no')).toBeInTheDocument()
-  })
+    await renderAuthContext()
 
-  test('loads stored user from localStorage', () => {
-    localStorage.setItem('user', JSON.stringify(adminUser))
-
-    renderAuthContext()
-
+    expect(fetchMock).toHaveBeenCalledWith('http://api.test/users/me', expect.objectContaining({ method: 'GET' }))
     expect(screen.getByText('User: admin')).toBeInTheDocument()
     expect(screen.getByText('Admin: yes')).toBeInTheDocument()
   })
 
-  test('login stores user and token and updates context state', async () => {
-    const user = userEvent.setup()
+  test('starts without user when there is no session, without warning', async () => {
+    fetchMock.mockResolvedValueOnce(fail(401))
 
-    renderAuthContext()
+    await renderAuthContext()
 
-    await user.click(screen.getByRole('button', { name: 'Login user' }))
+    expect(screen.getByText('User: none')).toBeInTheDocument()
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+
+  test('removes legacy credentials and never stores the session', async () => {
+    localStorage.setItem('token', 'old-token')
+    localStorage.setItem('user', 'json-corrupto')
+    fetchMock.mockResolvedValueOnce(fail(401))
+
+    await renderAuthContext()
+    await userEvent.click(screen.getByRole('button', { name: 'Login' }))
 
     expect(screen.getByText('User: natalia')).toBeInTheDocument()
-    expect(screen.getByText('Admin: no')).toBeInTheDocument()
-    expect(localStorage.getItem('user')).toBe(JSON.stringify(regularUser))
-    expect(localStorage.getItem('token')).toBe('fake-token')
+    expect(localStorage).toHaveLength(0)
   })
 
-  test('login exposes admin derived state for admin users', async () => {
-    const user = userEvent.setup()
+  test('logout clears the user only when the server confirms', async () => {
+    fetchMock
+      .mockResolvedValueOnce(ok(regularUser))
+      .mockResolvedValueOnce(fail(500))
+      .mockResolvedValueOnce({ ok: true, status: 204 })
 
-    renderAuthContext()
+    await renderAuthContext()
+    await userEvent.click(screen.getByRole('button', { name: 'Logout' }))
+    expect(screen.getByText('User: natalia')).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Login admin' }))
-
-    expect(screen.getByText('User: admin')).toBeInTheDocument()
-    expect(screen.getByText('Admin: yes')).toBeInTheDocument()
-    expect(localStorage.getItem('user')).toBe(JSON.stringify(adminUser))
+    await userEvent.click(screen.getByRole('button', { name: 'Logout' }))
+    expect(await screen.findByText('User: none')).toBeInTheDocument()
   })
 
-  test('logout removes stored user and token and clears context state', async () => {
-    const user = userEvent.setup()
-    localStorage.setItem('user', JSON.stringify(regularUser))
-    localStorage.setItem('token', 'fake-token')
+  test('a 401 on any request ends the session', async () => {
+    fetchMock.mockResolvedValueOnce(ok(regularUser)).mockResolvedValueOnce(fail(401))
 
-    renderAuthContext()
+    await renderAuthContext()
+    await userEvent.click(screen.getByRole('button', { name: 'Request' }))
 
-    await user.click(screen.getByRole('button', { name: 'Logout' }))
-
-    expect(screen.getByText('User: none')).toBeInTheDocument()
-    expect(screen.getByText('Admin: no')).toBeInTheDocument()
-    expect(localStorage.getItem('user')).toBeNull()
-    expect(localStorage.getItem('token')).toBeNull()
+    await waitFor(() => expect(screen.getByText('User: none')).toBeInTheDocument())
+    expect(toast.error).toHaveBeenCalledTimes(1)
   })
 })
