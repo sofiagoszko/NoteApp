@@ -7,7 +7,7 @@ services:
       MYSQL_CHARACTER_SET_SERVER: utf8mb4
       MYSQL_COLLATION_SERVER: utf8mb4_unicode_ci
     ports:
-      - "${MYSQL_HOST_PORT:-3307}:3306"
+      - "127.0.0.1:${MYSQL_HOST_PORT:-3307}:3306"
     volumes:
       - noteapp-db-data:/var/lib/mysql
     healthcheck:
@@ -24,7 +24,8 @@ services:
       context: .
       dockerfile: Dockerfile
     ports:
-      - "${BACKEND_HOST_PORT:-8080}:8080"
+      # Solo loopback: el backend confia en X-Real-IP, que de otro modo se podria falsificar.
+      - "127.0.0.1:${BACKEND_HOST_PORT:-8080}:8080"
     environment:
       SPRING_DATASOURCE_URL: jdbc:mysql://db:3306/${MYSQL_DATABASE:-noteapp_dev}?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true
       SPRING_DATASOURCE_USERNAME: root
@@ -33,7 +34,10 @@ services:
       SPRING_JPA_SHOW_SQL: "false"
       APP_JWT_SECRET: ${APP_JWT_SECRET:?defina APP_JWT_SECRET en backend/.env (minimo 32 caracteres)}
       APP_JWT_EXPIRATION: 1h
+      APP_AUTH_COOKIE_NAME: ${APP_AUTH_COOKIE_NAME:-noteapp_dev_token}
+      APP_AUTH_COOKIE_SECURE: ${APP_AUTH_COOKIE_SECURE:-true}
       APP_CORS_ALLOWED_ORIGINS: ${APP_CORS_ALLOWED_ORIGINS:-http://localhost:5173}
+      APP_RATELIMIT_TRUST_PROXY_HEADERS: "true"
       APP_ADMIN_PASSWORD: ${APP_ADMIN_PASSWORD:-}
     depends_on:
       db:

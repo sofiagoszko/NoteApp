@@ -5,6 +5,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.cookie;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -20,6 +21,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import com.hirelens.noteapp.enums.Role;
+import com.hirelens.noteapp.exceptions.BusinessException;
 import com.hirelens.noteapp.models.User;
 import com.hirelens.noteapp.services.UserService;
 
@@ -45,12 +47,12 @@ class UserControllerTest {
                                 {
                                   "nickname": "natalia",
                                   "email": "natalia@mail.com",
-                                  "password": "secret",
-                                  "passwordConfirm": "secret"
+                                  "password": "secret12",
+                                  "passwordConfirm": "secret12"
                                 }
                                 """))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.token").isNotEmpty())
+                .andExpect(cookie().exists("noteapp_test_token"))
                 .andExpect(jsonPath("$.user.id").value(1))
                 .andExpect(jsonPath("$.user.nickname").value("natalia"))
                 .andExpect(jsonPath("$.user.email").value("natalia@mail.com"))
@@ -77,7 +79,7 @@ class UserControllerTest {
     @Test
     void registerReturnsBadRequestWhenServiceRejectsDuplicatedUser() throws Exception {
         when(userService.createUser(any()))
-                .thenThrow(new RuntimeException("Errores de validación: Email ya en uso"));
+                .thenThrow(new BusinessException("Errores de validación: Email ya en uso"));
 
         mockMvc.perform(post("/api/users/register")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -85,8 +87,8 @@ class UserControllerTest {
                                 {
                                   "nickname": "natalia",
                                   "email": "natalia@mail.com",
-                                  "password": "secret",
-                                  "passwordConfirm": "secret"
+                                  "password": "secret12",
+                                  "passwordConfirm": "secret12"
                                 }
                                 """))
                 .andExpect(status().isBadRequest())
@@ -98,18 +100,18 @@ class UserControllerTest {
     void loginReturnsTokenAndUserWhenCredentialsAreValid() throws Exception {
         User user = new User(1L, "natalia", "natalia@mail.com", "encoded", Role.USER, List.of());
 
-        when(userService.authenticate("natalia@mail.com", "secret")).thenReturn(Optional.of(user));
+        when(userService.authenticate("natalia@mail.com", "secret12")).thenReturn(Optional.of(user));
 
         mockMvc.perform(post("/api/users/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
                                   "email": "natalia@mail.com",
-                                  "password": "secret"
+                                  "password": "secret12"
                                 }
                                 """))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.token").isNotEmpty())
+                .andExpect(cookie().exists("noteapp_test_token"))
                 .andExpect(jsonPath("$.user.id").value(1))
                 .andExpect(jsonPath("$.user.nickname").value("natalia"))
                 .andExpect(jsonPath("$.user.email").value("natalia@mail.com"))

@@ -1,6 +1,6 @@
 # NoteApp
  
-Aplicación web para crear, editar, archivar y filtrar notas personales.
+Aplicación web para crear, editar, archivar y filtrar notas personales: API REST en Spring Boot y SPA en React.
  
 ## Requisitos
 
@@ -56,6 +56,8 @@ Se necesitan tener las siguientes herramientas con sus versiones mínimas:
 ```
 NoteApp/
 ├── README.md                   
+├── Jenkinsfile                 ← CI + deploy DEV/PROD
+├── .github/                    ← CI de PRs (workflows/ci.yml) y Dependabot
 ├── backend/
 │    ├── README.md
 │    ├── Dockerfile
@@ -89,11 +91,14 @@ NoteApp/
     ├── nginx.conf
     ├── .env.example
     └── src/
+        ├── api/               ← único acceso a la API (cliente HTTP, CSRF, errores)
+        ├── hooks/             ← useNotes
         ├── components/        (+ *.test.tsx)
-        ├── context/           (+ *.test.tsx)
+        ├── context/           ← AuthContext (provider) y useAuth
         ├── pages/             (+ *.test.tsx)
         ├── types/
-        ├── test/setup.ts      ← setup de Vitest
+        ├── test/              ← setup de Vitest y helpers
+        ├── constants.ts       ← límites de los formularios
         ├── App.tsx
         ├── index.css
         └──main.tsx
@@ -105,7 +110,7 @@ NoteApp/
  
 ### Docker Compose
 
-Cada servicio tiene su propio `docker-compose` ([`backend/docker-compose.yaml`](backend/docker-compose.yaml), [`frontend/docker-compose.yml`](frontend/docker-compose.yml)), pensados para levantarse tanto por separado como en conjunto.
+Cada servicio tiene su propio `docker-compose` ([`backend/docker-compose.yaml`](backend/docker-compose.yaml), [`frontend/docker-compose.yml`](frontend/docker-compose.yml)), que se levantan siempre **juntos como un solo stack**: el frontend necesita compartir red con el backend para que funcione `/api/`.
 
 > **Requisito**: el backend necesita `APP_JWT_SECRET` (mínimo 32 caracteres) y
 > `MYSQL_ROOT_PASSWORD`. Para Docker Compose usá un archivo por ambiente:
@@ -114,13 +119,6 @@ Cada servicio tiene su propio `docker-compose` ([`backend/docker-compose.yaml`](
 > cp backend/.env.prod.example backend/.env.prod
 > ```
 > `docker compose` lee esos archivos con `--env-file` para completar las variables `${...}` de los compose.
-
-**Por separado**:
-
-```bash
-cd backend && docker compose up --build -d   # MySQL + backend en :8080 (MySQL expuesto en :3307)
-cd frontend && docker compose up --build -d  # frontend (nginx) en :5173
-```
 
 **Stack completo DEV**, desde la raíz del repo (el backend debe listarse primero, para que las rutas de build de ambos `Dockerfile` se resuelvan bien):
 
@@ -138,6 +136,9 @@ Con Docker Compose:
 - DEV usa la red `noteapp-dev_noteapp-network`; PROD local usa `noteapp-prod_noteapp-network`.
 - El frontend se sirve con nginx; en DEV escucha en `5173` y en PROD local en `5174`.
 - Los datos de la DB persisten en volúmenes Docker independientes por ambiente.
+- MySQL y el backend se publican solo en `127.0.0.1`. Desde otra máquina se entra por el frontend.
+- La cookie de sesión es `Secure`: funciona en `http://localhost` (Chrome, Edge y Firefox) y por HTTPS. Para entrar
+  por `http://` con una IP de la red local hay que definir `APP_AUTH_COOKIE_SECURE=false` en el archivo de entorno.
 
 Para detener:
 ```bash
@@ -212,10 +213,36 @@ app.jwt.secret=UN_SECRETO_LARGO_Y_ALEATORIO
  
 ```bash
 cd frontend
+cp .env.example .env
 npm install
 npm run dev
 ```
- La app queda disponible en `http://localhost:5173`.
+La app queda disponible en `http://localhost:5173`. Vite redirige `/api` a `http://localhost:8080`; para apuntar a
+otro backend, definí `API_PROXY_TARGET`.
+
+### Actualizar una instalación existente
+
+1. **`backend/src/main/resources/application.properties`**: volver a copiarlo desde el `.example`. Sin las propiedades
+   nuevas (`app.auth.cookie.*`, `app.ratelimit.register.*`) el backend no arranca.
+2. **`frontend/.env`**: cambiar a `VITE_BASE_URL=/api`. Con la URL anterior el navegador no guarda la cookie de sesión.
+3. **`backend/.env.dev` y `.env.prod`**: agregar `APP_AUTH_COOKIE_NAME` con un valor distinto en cada uno.
+4. **Base de datos**: hacer un backup y buscar duplicados, que impedirían crear las restricciones únicas:
+
+   ```sql
+   SELECT email, COUNT(*) FROM users GROUP BY email HAVING COUNT(*) > 1;
+   SELECT nickname, COUNT(*) FROM users GROUP BY nickname HAVING COUNT(*) > 1;
+   SELECT id FROM notes WHERE CHAR_LENGTH(title) > 100;
+   ```
+
+   Arrancar el backend una vez (ajusta solo los largos de las columnas) y después crear **a mano** las restricciones
+   únicas. Hibernate las crea en bases nuevas, pero no en tablas que ya existen:
+
+   ```sql
+   ALTER TABLE users
+     ADD CONSTRAINT uk_users_email UNIQUE (email),
+     ADD CONSTRAINT uk_users_nickname UNIQUE (nickname);
+   ```
+
 ---
  
 ## Pruebas
@@ -234,7 +261,7 @@ así que **no necesitan MySQL ni `application.properties` local ni `APP_JWT_SECR
 |-------|------------|
 | `services/` | `UserService` y `NoteService` con Mockito (unitarios) |
 | `controllers/` | `NoteController` / `UserController` vía `MockMvc` + JWT simulado |
-| `security/` | emisión/validación de JWT, autorización self-or-admin, rate limiting por IP |
+| `security/` | emisión/validación de JWT, cookie de sesión y CSRF, autorización self-or-admin, rate limiting por IP |
 | `integration/` | flujo end-to-end (`@SpringBootTest`): registro → login → CRUD de notas |
 
 Un test puntual: `./mvnw test -Dtest=NoteControllerTest` · un método: `./mvnw test -Dtest=NoteControllerTest#getNoteByIdReturnsNoteForUser`
@@ -248,7 +275,7 @@ npm run test        # modo watch
 ```
 
 Vitest + Testing Library + jsdom. Cubren `AuthContext`, `ProtectedRoute`, `Login` y `Notes`
-(mockeando `fetch`), incluyendo el envío del header `Authorization: Bearer` y el logout automático al recibir 401.
+(mockeando `fetch`), incluyendo el envío del token CSRF, la paginación y el fin de sesión al recibir 401.
 
 ---
  
@@ -258,11 +285,13 @@ Vitest + Testing Library + jsdom. Cubren `AuthContext`, `ProtectedRoute`, `Login
  
 | Método | Endpoint | Descripción |
 |--------|----------|-------------|
-| `POST` | `/api/users/register` | Registrar usuario (devuelve token + user) |
-| `POST` | `/api/users/login` | Iniciar sesión (devuelve token + user) |
-| `GET` | `/api/users/{id}` | Obtener usuario |
+| `POST` | `/api/users/register` | Registrar usuario e iniciar sesión (devuelve `{ user }` y setea la cookie) |
+| `POST` | `/api/users/login` | Iniciar sesión (devuelve `{ user }` y setea la cookie) |
+| `POST` | `/api/users/logout` | Cerrar sesión (borra la cookie) |
+| `GET` | `/api/users/me` | Usuario de la sesión actual |
+| `GET` | `/api/users/{id}` | Obtener usuario (sin sus notas) |
 | `PUT` | `/api/users/{id}` | Editar nickname y email |
-| `PATCH` | `/api/users/{id}/password` | Cambiar contraseña |
+| `PATCH` | `/api/users/{id}/password` | Cambiar contraseña (`currentPassword`, `password`, `passwordConfirm`) |
 | `DELETE` | `/api/users/{id}` | Eliminar usuario |
  
 ### Notas
@@ -279,10 +308,29 @@ Vitest + Testing Library + jsdom. Cubren `AuthContext`, `ProtectedRoute`, `Login
 | `DELETE` | `/api/notes/users/{userId}/notes/{noteId}` | Eliminar nota |
  
 
-> Todos los endpoints (excepto `login` y `register`) requieren el header `Authorization: Bearer {token}`.
-> El token se obtiene del `login`/`register`, dura 1 hora y al vencer hay que volver a iniciar sesión.
-> Un usuario solo puede operar sobre su propia cuenta y sus propias notas (los `ADMIN` pueden sobre cualquiera).
- 
+Los listados son paginados (`page`, `size`), de la más nueva a la más vieja:
+
+```json
+{ "content": [], "page": 0, "size": 12, "totalElements": 0, "totalPages": 0 }
+```
+
+El tamaño por defecto es 12 y el máximo 50, aunque se pida más (`APP_PAGE_SIZE_DEFAULT`, `APP_PAGE_SIZE_MAX`).
+
+### Autenticación
+
+- El login y el registro setean un JWT de 1 hora en una cookie `HttpOnly; Secure; SameSite=Strict`. JavaScript no puede leerla.
+- Las escrituras (`POST`, `PUT`, `PATCH`, `DELETE`) autenticadas por cookie deben repetir el valor de la cookie
+  `XSRF-TOKEN` en el header `X-XSRF-TOKEN`; si falta, responden 403. Login y registro están exentos.
+- Para clientes que no son navegadores también se acepta `Authorization: Bearer <jwt>`, sin CSRF.
+- Un usuario solo opera sobre su cuenta y sus notas; un `ADMIN`, sobre cualquiera. Un admin puede cambiar la
+  contraseña de otro usuario sin `currentPassword`.
+- Límites por IP: 5 logins cada 15 minutos, 10 registros por hora y 100 peticiones por minuto en el resto.
+
+### Errores
+
+Todos usan `{ "success": false, "message": "...", "data": null }`: 400 validación, 401 sin sesión, 403 sin permiso o sin
+CSRF, 404 inexistente o ajeno, 409 conflicto de datos, 429 límite excedido y 500 sin detalles internos.
+
 ---
  
 ## Usuario administrador
@@ -303,10 +351,23 @@ automáticamente un usuario administrador. Si no se define, no se crea ninguno.
 - **Panel de administración** — la separación de roles `USER` / `ADMIN` ya está implementada en el backend. Como mejora futura se puede agregar un panel web para que el administrador gestione todos los usuarios y notas del sistema desde una interfaz dedicada.
 - **Refresh tokens** — hoy al vencer el token (1 h) hay que volver a iniciar sesión.
 - **Bloqueo de cuenta** — sumar bloqueo tras N intentos fallidos, además del rate limiting por IP.
-- Paginación en el listado de notas
+- **Revocación de tokens** — cambiar la contraseña no invalida los tokens ya emitidos, que siguen vigentes hasta 1 h.
+- **Usuario MySQL dedicado** — hoy la app se conecta como `root`.
+- **HTTPS** — necesario para publicar la app fuera de `localhost`.
 - Búsqueda de notas por texto libre
 - Categorías personalizadas por usuario
 - Filtros por categorías
+
+---
+
+## CI/CD
+
+| | GitHub Actions | Jenkins |
+|---|---|---|
+| Archivo | [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | [`Jenkinsfile`](Jenkinsfile) |
+| Cuándo | PRs hacia `dev`/`main` y push a esas ramas | push a cualquier rama |
+| Qué hace | tests backend · lint, tests y build frontend · `npm audit` · validación de Compose | mismas validaciones + deploy de `dev` y `main` |
+| Auditoría de dependencias | bloquea si hay vulnerabilidades altas en producción | solo informa, para no frenar un deploy |
 
 ## Jenkins
 
@@ -336,10 +397,11 @@ El pipeline genera `backend/.env.dev` o `backend/.env.prod` según la rama. Ante
 | `noteapp-prod-jwt-secret` | PROD | secreto JWT de mínimo 32 caracteres (`openssl rand -base64 48`) |
 | `noteapp-prod-admin-password` | PROD | contraseña para `admin@noteapp.com` en PROD |
 | `noteapp-prod-mysql-root-password` | PROD | password root de MySQL PROD |
+| `github-release-token` | PROD | token *fine-grained* de GitHub con permiso **Contents: write** sobre este repo |
 
 El usuario administrador inicial se crea al arrancar el backend si `APP_ADMIN_PASSWORD` tiene valor y si todavía no existe `admin@noteapp.com` en la base del ambiente correspondiente.
 
-### Cambios realizados en el Jenkinsfile
+### Etapas del pipeline
 
 El pipeline actual realiza estas validaciones y acciones:
 
@@ -352,11 +414,13 @@ El pipeline actual realiza estas validaciones y acciones:
 
    Luego publica los reportes JUnit desde `backend/target/surefire-reports/*.xml`.
 
-3. **Frontend Validation**: instala dependencias, ejecuta tests automatizados del frontend y compila el build productivo:
+3. **Frontend Validation**: instala dependencias, corre el lint y los tests, informa el resultado de `npm audit` y compila el build productivo:
 
    ```bat
    call npm.cmd ci
+   call npm.cmd run lint
    call npm.cmd run test:ci
+   call npm.cmd audit --omit=dev --audit-level=high
    call npm.cmd run build
    ```
 
@@ -366,10 +430,13 @@ El pipeline actual realiza estas validaciones y acciones:
 4. **Configurar entorno Docker**: solo en `dev` y `main`, genera el archivo de entorno del ambiente:
    - `dev` -> `backend/.env.dev`
    - `main` -> `backend/.env.prod`
+
+   Al terminar el pipeline se borra del workspace, porque contiene secretos.
 5. **Docker Build DEV / PROD**: construye las imágenes Docker con los compose de backend y frontend usando el project name del ambiente.
 6. **Stop Previous Version DEV / PROD**: baja solamente el stack del ambiente actual, sin borrar volúmenes.
 7. **Deploy DEV / PROD**: levanta el stack con Docker Compose.
-8. **Health Check DEV / PROD**: valida que `db`, `backend` y `frontend` estén corriendo; espera a que MySQL esté `healthy`; comprueba el backend por HTTP y luego el frontend.
+8. **Health Check DEV / PROD**: valida que `db`, `backend` y `frontend` estén corriendo; espera a que MySQL esté `healthy`; comprueba el backend por HTTP y luego el frontend. DEV y PROD comparten la función `healthCheck`.
+9. **GitHub Release PROD**: solo en `main`, crea un Release y su tag sobre el commit desplegado, subiendo el patch del último (`v1.0.0` → `v1.0.1`). Los cambios de minor o major se hacen a mano en GitHub. Requiere que ya exista al menos un Release.
 
 Health checks DEV:
 
@@ -395,9 +462,9 @@ Comportamiento por rama:
 
 | Rama | Acciones |
 |------|----------|
-| `feature/*`, `fix/*` y demás | CI solamente: checkout, tests backend, tests frontend y build frontend. No ejecuta Docker build, `down`, deploy ni health check de ambiente. |
+| `feature/*`, `fix/*` y demás | CI solamente: checkout, tests backend, lint, tests y build frontend. No ejecuta Docker build, `down`, deploy ni health check de ambiente. |
 | `dev` | CI + build Docker DEV + `down` de `noteapp-dev` + deploy DEV + health check DEV. |
-| `main` | CI + build Docker PROD + `down` de `noteapp-prod` + deploy PROD + health check PROD. |
+| `main` | CI + build Docker PROD + `down` de `noteapp-prod` + deploy PROD + health check PROD + GitHub Release. |
 
 Un deploy DEV no toca PROD y un deploy PROD no toca DEV porque todos los comandos Docker Compose usan project names separados: `noteapp-dev` y `noteapp-prod`.
 

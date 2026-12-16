@@ -14,16 +14,18 @@ backend/
     ├── main/
     │   ├── java/com/hirelens/noteapp/
     │   │   ├── NoteappApplication.java
-    │   │   ├── config/            ← SecurityConfig, DataInitializer, JwtProperties, RateLimitProperties
+    │   │   ├── config/            ← SecurityConfig, DataInitializer, JwtProperties, RateLimitProperties, AuthCookieProperties
     │   │   ├── controllers/       ← NoteController, UserController
-    │   │   ├── dto/                ← NoteDTO*, UserDTO*, LoginRequest, AuthResponse
+    │   │   ├── dto/                ← NoteDTO*, UserDTO*, LoginRequest, AuthResponse, PageResponse
     │   │   ├── enums/              ← Role
-    │   │   ├── exceptions/         ← GlobalExceptionHandler, InvalidCredentialsException
-    │   │   ├── mappers/            ← NoteMapper, UserMapper
-    │   │   ├── models/             ← Note, User (entidades JPA)
+    │   │   ├── exceptions/         ← GlobalExceptionHandler, BusinessException (400),
+    │   │   │                          ResourceNotFoundException (404), InvalidCredentialsException (401)
+    │   │   ├── mappers/            ← NoteMapper
+    │   │   ├── models/             ← Note, User (entidades JPA), FieldLimits
     │   │   ├── repositories/       ← NoteRepository, UserRepository
     │   │   ├── responses/          ← Response
-    │   │   ├── security/           ← JwtService, RateLimitFilter, ClientIpResolver,
+    │   │   ├── security/           ← JwtService, AuthCookieService, CookieTokenFilter,
+    │   │   │                          RateLimitFilter, ClientIpResolver, ErrorResponseWriter,
     │   │   │                          AuthorizationService (@authz), RestAuthenticationEntryPoint,
     │   │   │                          RestAccessDeniedHandler
     │   │   └── services/           ← NoteService, UserService
@@ -35,8 +37,8 @@ backend/
         │   ├── NoteappApplicationTests.java
         │   ├── services/           ← NoteServiceTest, UserServiceTest (unitarios con Mockito)
         │   ├── controllers/        ← NoteControllerTest, UserControllerTest (MockMvc + JWT simulado)
-        │   ├── security/           ← JwtServiceTest, AuthIntegrationTest, RateLimitTest
-        │   └── integration/        ← BackendIntegrationTest (@SpringBootTest end-to-end)
+        │   ├── security/           ← JwtServiceTest, AuthIntegrationTest, CookieSessionTest, *RateLimitTest
+        │   └── integration/        ← BackendIntegrationTest, ErrorHandlingIntegrationTest (@SpringBootTest)
         └── resources/
             └── application.properties           ← perfil de test: H2 en memoria, secreto JWT de test
 ```
@@ -70,19 +72,18 @@ Definidas en [`pom.xml`](pom.xml). El paquete base de la aplicación es `com.hir
    ```sql
    CREATE DATABASE noteapp CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
    ```
-2. Crear `src/main/resources/application.properties`. Podés copiar
-   [`src/main/resources/application.properties.example`](src/main/resources/application.properties.example)
-   y ajustar los valores. Como mínimo necesitás la conexión a la base y el secreto JWT:
+2. Crear la configuración local a partir de la plantilla (copiarla entera: hay propiedades obligatorias):
+   ```bash
+   cp src/main/resources/application.properties.example src/main/resources/application.properties
+   ```
+   y completar al menos:
    ```properties
-   spring.datasource.url=jdbc:mysql://localhost:3306/noteapp
    spring.datasource.username=TU_USUARIO
    spring.datasource.password=TU_PASSWORD
 
-   # Obligatorio: mínimo 32 caracteres. Generá uno con:  openssl rand -base64 48
+   # Obligatorio, no tiene valor por defecto: mínimo 32 caracteres. Generá uno con:  openssl rand -base64 48
    app.jwt.secret=UN_SECRETO_LARGO_Y_ALEATORIO_DE_32_O_MAS_CHARS
    ```
-   El `application.properties.example` trae un valor por defecto de `app.jwt.secret` **solo
-   para desarrollo local**.
 3. Arrancar:
    ```bash
    ./mvnw spring-boot:run
@@ -92,33 +93,47 @@ El backend queda disponible en `http://localhost:8080`.
 
 ### Autenticación
 
-Todos los endpoints requieren un JWT en el header `Authorization: Bearer <token>`, **excepto**
-`POST /api/users/login` y `POST /api/users/register`, que devuelven `{ "token": "...", "user": {...} }`.
-El token dura 1 hora (`app.jwt.expiration`); al vencer hay que volver a iniciar sesión.
-Hay rate limiting por IP: 5 intentos / 15 min en `/login`, 100 req/min en el resto.
+El JWT (1 hora, `app.jwt.expiration`) viaja en una cookie `HttpOnly` que setean `POST /api/users/login` y `/register`.
+Las escrituras requieren además el header `X-XSRF-TOKEN`. También se acepta `Authorization: Bearer <token>` para
+clientes que no son navegadores. El detalle está en el [README principal](../README.md#autenticación).
 
+Orden de los filtros: `CorsFilter` → `RateLimitFilter` → `CsrfFilter` → `CookieTokenFilter` → bearer token.
+`CookieTokenFilter` **tiene que ir después de `CsrfFilter`**: Spring Security omite CSRF cuando la petición ya trae un
+bearer token, así que adelantarlo dejaría sin protección a las peticiones con cookie.
+
+### Variables de configuración
+
+| Variable | Default | Uso |
+|---|---|---|
+| `APP_JWT_SECRET` | — (obligatoria) | clave HS256, mínimo 32 caracteres |
+| `APP_JWT_EXPIRATION` | `1h` | duración del token y de la cookie |
+| `APP_AUTH_COOKIE_NAME` | `noteapp_token` | distinto por ambiente: `localhost` comparte cookies entre puertos |
+| `APP_AUTH_COOKIE_SECURE` | `true` | `false` solo para `http://` fuera de `localhost` |
+| `APP_CORS_ALLOWED_ORIGINS` | `http://localhost:5173` | orígenes permitidos, separados por coma |
+| `APP_PAGE_SIZE_DEFAULT` / `APP_PAGE_SIZE_MAX` | `12` / `50` | paginación |
+| `APP_RATELIMIT_{LOGIN,REGISTER,GLOBAL}_CAPACITY` | `5` / `10` / `100` | intentos por ventana e IP |
+| `APP_RATELIMIT_{LOGIN,REGISTER,GLOBAL}_WINDOW` | `15m` / `1h` / `1m` | ventana |
+| `APP_RATELIMIT_TRUST_PROXY_HEADERS` | `false` (`true` en Compose) | usar `X-Real-IP`; solo detrás de un proxy que lo sobrescriba |
+| `APP_ADMIN_PASSWORD` | vacía | si se define, crea `admin@noteapp.com` |
 
 ### Opción B — Docker Compose
 
-Desde esta carpeta:
+El backend y el frontend se levantan juntos desde la raíz del repo; ver
+[Docker Compose en el README principal](../README.md#docker-compose). Para levantar solo MySQL y la API:
 
 ```bash
-cd backend
-cp .env.example .env          # y completar APP_JWT_SECRET (openssl rand -base64 48)
-docker compose up --build -d
+cp backend/.env.dev.example backend/.env.dev    # y completar los secretos
+docker compose --env-file backend/.env.dev -p noteapp-dev -f backend/docker-compose.yaml up --build -d
 ```
 
-`docker-compose.yaml` toma las variables de `backend/.env` (o del entorno). Sin un `APP_JWT_SECRET`
-válido (≥32 caracteres) el contenedor arranca pero la app corta al validar la config.
+Si falta `APP_JWT_SECRET` o `MYSQL_ROOT_PASSWORD`, Compose corta antes de crear los contenedores.
 
-Esto levanta:
-- **`db`** — MySQL 8, expuesto en el host en el puerto `3307`, con datos persistidos en el volumen `noteapp-db-data`.
-- **`backend`** — la API Spring Boot, expuesta en `http://localhost:8080`, conectada a `db` a través de la red `noteapp-network`.
+- **`db`**: MySQL 8 en `127.0.0.1:3307`, con datos en el volumen `noteapp-db-data`.
+- **`backend`**: la API en `http://127.0.0.1:8080`, conectada a `db` por la red `noteapp-network`.
 
 Para detener:
 ```bash
-docker compose down          
-docker compose down -v       
+docker compose --env-file backend/.env.dev -p noteapp-dev -f backend/docker-compose.yaml down   # agregar -v BORRA los datos
 ```
 
 ## Usuario administrador
@@ -144,8 +159,8 @@ JWT de test: **no necesitan MySQL, ni `application.properties` local, ni `APP_JW
 |---|---|---|
 | `services/` | unitario (Mockito) | reglas de `UserService` (registro, validaciones, `authenticate`) y `NoteService` (CRUD, filtro por dueño) |
 | `controllers/` | slice (`@SpringBootTest` + `MockMvc` + `SecurityMockMvcRequestPostProcessors.jwt()`) | contratos HTTP, códigos de estado, forma de `AuthResponse`, 401 sin token, 403 fuera de tu path |
-| `security/` | integración | emisión/validación del JWT (`JwtServiceTest`), `@authz.isSelfOrAdmin` y rol `ADMIN` (`AuthIntegrationTest`), rate limiting por IP (`RateLimitTest`) |
-| `integration/` | end-to-end (`@SpringBootTest`) | registro → login → crear/listar/editar/archivar; acceso cruzado entre usuarios (403 por path ajeno, 404 por nota que no es tuya) |
+| `security/` | integración | emisión/validación del JWT (`JwtServiceTest`), `@authz.isSelfOrAdmin` y rol `ADMIN` (`AuthIntegrationTest`), cookie y CSRF (`CookieSessionTest`), rate limiting por IP (`RateLimitTest`, `UntrustedProxyRateLimitTest`) |
+| `integration/` | end-to-end (`@SpringBootTest`) | registro → login → crear/listar/editar/archivar; acceso cruzado entre usuarios (403 por path ajeno, 404 por nota que no es tuya); paginación; errores sin detalles internos (`ErrorHandlingIntegrationTest`) |
 
 Ejecutar una sola clase o método:
 

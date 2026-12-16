@@ -4,7 +4,8 @@ import com.hirelens.noteapp.enums.Role;
 import com.hirelens.noteapp.models.User;
 
 
-public record AuthResponse(String token, UserSummary user) {
+/** Respuesta de login y registro. El token no va en el cuerpo: viaja en una cookie HttpOnly. */
+public record AuthResponse(UserSummary user) {
 
     public record UserSummary(Long id, String nickname, String email, Role role) {
 
@@ -13,7 +14,7 @@ public record AuthResponse(String token, UserSummary user) {
         }
     }
 
-    public static AuthResponse of(String token, User user) {
-        return new AuthResponse(token, UserSummary.from(user));
+    public static AuthResponse of(User user) {
+        return new AuthResponse(UserSummary.from(user));
     }
 }

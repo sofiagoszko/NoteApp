@@ -1,44 +1,46 @@
 package com.hirelens.noteapp.controllers;
 
 import com.hirelens.noteapp.dto.AuthResponse;
+import com.hirelens.noteapp.dto.AuthResponse.UserSummary;
 import com.hirelens.noteapp.dto.LoginRequest;
 import com.hirelens.noteapp.dto.UserDTO;
 import com.hirelens.noteapp.dto.UserDTOEdit;
 import com.hirelens.noteapp.dto.UserDTOPass;
 import com.hirelens.noteapp.exceptions.InvalidCredentialsException;
 import com.hirelens.noteapp.models.User;
+import com.hirelens.noteapp.security.AuthCookieService;
 import com.hirelens.noteapp.security.JwtService;
 import com.hirelens.noteapp.services.UserService;
 import com.hirelens.noteapp.responses.Response;
 
 import jakarta.validation.Valid;
 
-import org.apache.coyote.BadRequestException;
-import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
-
-import java.util.HashMap;
-import java.util.Map;
-import java.util.Optional;
 
 @RestController
 @RequestMapping("/api/users")
 public class UserController {
 
-    @Autowired
-    private UserService userService;
-    @Autowired
-    private JwtService jwtService;
+    private final UserService userService;
+    private final JwtService jwtService;
+    private final AuthCookieService authCookies;
+
+    public UserController(UserService userService, JwtService jwtService, AuthCookieService authCookies) {
+        this.userService = userService;
+        this.jwtService = jwtService;
+        this.authCookies = authCookies;
+    }
 
     // POST /api/users/register  
     @PostMapping("/register")
     public ResponseEntity<AuthResponse> register(@Valid @RequestBody UserDTO userDTO) {
         User user = userService.createUser(userDTO);
-        String token = jwtService.generateToken(user);
-        return ResponseEntity.status(HttpStatus.CREATED).body(AuthResponse.of(token, user));
+        return withSession(HttpStatus.CREATED, user);
     }
 
     // POST /api/users/login 
@@ -46,33 +48,34 @@ public class UserController {
     public ResponseEntity<AuthResponse> login(@Valid @RequestBody LoginRequest credentials) {
         User user = userService.authenticate(credentials.email(), credentials.password())
                 .orElseThrow(InvalidCredentialsException::new);
-        String token = jwtService.generateToken(user);
-        return ResponseEntity.ok(AuthResponse.of(token, user));
+        return withSession(HttpStatus.OK, user);
+    }
+
+    // POST /api/users/logout
+    @PostMapping("/logout")
+    public ResponseEntity<Void> logout() {
+        return ResponseEntity.noContent()
+                .header(HttpHeaders.SET_COOKIE, authCookies.expire().toString())
+                .build();
+    }
+
+    // GET /api/users/me
+    @GetMapping("/me")
+    public UserSummary getCurrentUser(Authentication authentication) {
+        return UserSummary.from(userService.getUserById(Long.valueOf(authentication.getName())));
     }
 
     // GET /api/users/{id}
     @GetMapping("/{id}")
     @PreAuthorize("@authz.isSelfOrAdmin(#id, authentication)")
-    public ResponseEntity<?> getUserById(@PathVariable Long id) {
-        Optional<User> userOpt = userService.getUserById(id);
-        if (userOpt.isEmpty()) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(new Response<>(false, "Usuario no encontrado", null));
-        }
-        User user = userOpt.get();
-        Map<String, Object> response = new HashMap<>();
-        response.put("id", user.getId());
-        response.put("nickname", user.getNickname());
-        response.put("email", user.getEmail());
-        response.put("role", user.getRole());
-        response.put("notes", user.getNotes());
-        return ResponseEntity.ok(response);
+    public UserSummary getUserById(@PathVariable Long id) {
+        return UserSummary.from(userService.getUserById(id));
     }
 
     // PUT /api/users/{id}
     @PutMapping("/{id}")
     @PreAuthorize("@authz.isSelfOrAdmin(#id, authentication)")
-    public ResponseEntity<?> editUser(@PathVariable Long id, @Valid @RequestBody UserDTOEdit userDTO)
-            throws BadRequestException {
+    public ResponseEntity<Response<UserDTOEdit>> editUser(@PathVariable Long id, @Valid @RequestBody UserDTOEdit userDTO) {
         userService.editUser(id, userDTO);
         return ResponseEntity.ok(new Response<>(true, "Usuario actualizado", userDTO));
     }
@@ -80,20 +83,24 @@ public class UserController {
     // PATCH /api/users/{id}/password
     @PatchMapping("/{id}/password")
     @PreAuthorize("@authz.isSelfOrAdmin(#id, authentication)")
-    public ResponseEntity<?> changePassword(@PathVariable Long id, @RequestBody UserDTOPass userDTO) {
-        userService.changePassword(id, userDTO);
+    public ResponseEntity<Response<Void>> changePassword(@PathVariable Long id, @Valid @RequestBody UserDTOPass userDTO,
+                                            Authentication authentication) {
+        boolean ownAccount = String.valueOf(id).equals(authentication.getName());
+        userService.changePassword(id, userDTO, ownAccount);
         return ResponseEntity.ok(new Response<>(true, "Contraseña actualizada", null));
     }
 
     // DELETE /api/users/{id}
     @DeleteMapping("/{id}")
     @PreAuthorize("@authz.isSelfOrAdmin(#id, authentication)")
-    public ResponseEntity<?> deleteUser(@PathVariable Long id) {
-        Optional<?> userOpt = userService.getUserById(id);
-        if (userOpt.isEmpty()) {
-            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(new Response<>(false, "Usuario no encontrado", null));
-        }
+    public ResponseEntity<Void> deleteUser(@PathVariable Long id) {
         userService.deleteUser(id);
         return ResponseEntity.noContent().build();
+    }
+
+    private ResponseEntity<AuthResponse> withSession(HttpStatus status, User user) {
+        return ResponseEntity.status(status)
+                .header(HttpHeaders.SET_COOKIE, authCookies.create(jwtService.generateToken(user)).toString())
+                .body(AuthResponse.of(user));
     }
 }

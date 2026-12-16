@@ -5,6 +5,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.net.URI;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -37,5 +39,20 @@ class RateLimitTest {
                 .andExpect(status().isTooManyRequests())
                 .andExpect(header().exists("Retry-After"))
                 .andExpect(jsonPath("$.success").value(false));
+    }
+
+    @Test
+    void encodedLoginPathSharesTheLoginLimit() throws Exception {
+        String body = "{\"email\":\"nobody@x.com\",\"password\":\"whatever\"}";
+
+        for (int i = 0; i < 5; i++) {
+            mockMvc.perform(post(URI.create("/api/users/%6Cogin")).header("X-Real-IP", "203.0.113.8")
+                    .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isUnauthorized());
+        }
+
+        mockMvc.perform(post(URI.create("/api/users/%6Cogin")).header("X-Real-IP", "203.0.113.8")
+                .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isTooManyRequests());
     }
 }

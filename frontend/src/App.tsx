@@ -15,9 +15,9 @@ function App() {
         <Toaster
           position="top-right"
           toastOptions={{
-            style: { fontFamily: 'Nunito, sans-serif', fontWeight: 700, borderRadius: '12px', border: '2px solid #1a1a2e' },
-            success: { iconTheme: { primary: '#4ECDC4', secondary: 'white' } },
-            error: { iconTheme: { primary: '#FF6B6B', secondary: 'white' } },
+            style: { fontFamily: 'Nunito, sans-serif', fontWeight: 700, borderRadius: '12px', border: '2px solid var(--color-dark)' },
+            success: { iconTheme: { primary: 'var(--color-secondary)', secondary: 'white' } },
+            error: { iconTheme: { primary: 'var(--color-primary)', secondary: 'white' } },
           }}
         />
         <Routes>
