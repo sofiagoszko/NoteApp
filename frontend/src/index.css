@@ -1,31 +1,36 @@
 @import url('https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800;900&family=Fraunces:wght@700;900&display=swap');
 @import "tailwindcss";
 
-:root {
+/* Cada token genera sus utilidades: --color-primary -> bg-primary, text-primary, border-primary. */
+@theme static {
   --color-primary: #FF6B6B;
+  --color-primary-dark: #FF5252;
   --color-secondary: #4ECDC4;
   --color-accent: #FFE66D;
   --color-purple: #A855F7;
   --color-bg: #FAFAF8;
-  --color-card: #FFFFFF;
-  --color-text: #1a1a2e;
+  --color-surface: #f3f4f6;
+  --color-line: #e5e7eb;
+  --color-dark: #1a1a2e;
+  --color-body: #374151;
   --color-muted: #6b7280;
+  --color-faint: #9ca3af;
 
   --font-sans: 'Nunito', sans-serif;
   --font-display: 'Fraunces', serif;
 }
 
-* { 
-  box-sizing: border-box; 
+* {
+  box-sizing: border-box;
 }
 
 body {
-  font-family: 'Nunito', sans-serif;
+  font-family: var(--font-sans);
   background-color: var(--color-bg);
-  color: var(--color-text);
+  color: var(--color-dark);
   min-height: 100vh;
 }
 
 h1, h2, h3 {
-  font-family: 'Fraunces', serif;
+  font-family: var(--font-display);
 }

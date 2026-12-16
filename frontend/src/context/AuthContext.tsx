@@ -1,49 +1,44 @@
-import { createContext, useContext, useState, type ReactNode } from "react"
+import { useEffect, useState, type ReactNode } from "react"
+import toast from "react-hot-toast"
+import { setSessionExpiredHandler } from "../api/client"
+import { fetchCurrentUser, logout } from "../api/users"
 import type { User } from "../types/User"
+import { AuthContext } from "./useAuth"
 
-interface AuthContextType {
-  user: User | null;
-  token: string | null;
-  loginUser: (user: User, token: string) => void;
-  logoutUser: () => void;
-  isAdmin: boolean;
-}
-
-const AuthContext = createContext<AuthContextType | null>(null);
-
-export const useAuth = (): AuthContextType => {
-  const context = useContext(AuthContext);
-  if (!context) {
-    throw new Error("useAuth debe usarse dentro de un AuthProvider");
-  }
-  return context;
-};
+// Versiones anteriores guardaban la sesión en localStorage; se borra lo que haya quedado.
+const LEGACY_STORAGE_KEYS = ["user", "token"];
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null>(() => {
-    const stored = localStorage.getItem("user");
-    return stored ? JSON.parse(stored) : null;
-  });
-  const [token, setToken] = useState<string | null>(() => localStorage.getItem("token"));
+  const [user, setUser] = useState<User | null>(null);
+  const [loading, setLoading] = useState(true);
 
-  const loginUser = (userData: User, tokenValue: string) => {
-    localStorage.setItem("user", JSON.stringify(userData));
-    localStorage.setItem("token", tokenValue);
-    setUser(userData);
-    setToken(tokenValue);
-  };
+  useEffect(() => {
+    LEGACY_STORAGE_KEYS.forEach((key) => localStorage.removeItem(key));
 
-  const logoutUser = () => {
-    localStorage.removeItem("user");
-    localStorage.removeItem("token");
+    setSessionExpiredHandler(() => {
+      setUser(null);
+      toast.error("Tu sesión expiró, iniciá sesión de nuevo", { id: "session-expired" });
+    });
+
+    let cancelled = false;
+    fetchCurrentUser()
+      .then((current) => { if (!cancelled) setUser(current); })
+      .catch(() => { /* sin sesión válida */ })
+      .finally(() => { if (!cancelled) setLoading(false); });
+
+    return () => {
+      cancelled = true;
+      setSessionExpiredHandler(null);
+    };
+  }, []);
+
+  const logoutUser = async () => {
+    await logout();
     setUser(null);
-    setToken(null);
   };
-
-  const isAdmin = user?.role === "ADMIN";
 
   return (
-    <AuthContext.Provider value={{ user, token, loginUser, logoutUser, isAdmin }}>
+    <AuthContext.Provider value={{ user, loading, isAdmin: user?.role === "ADMIN", loginUser: setUser, logoutUser }}>
       {children}
     </AuthContext.Provider>
   )

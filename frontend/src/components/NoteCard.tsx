@@ -22,23 +22,23 @@ export default function NoteCard({ note, onEdit, onToggle, onDelete }: Props) {
       className="rounded-2xl p-5 flex flex-col gap-3 transition-all hover:-translate-y-1 hover:shadow-lg border-2 border-black/[0.05] min-h-[160px]"
       style={{ background: bg }}
     >
-      <div className="flex items-start justify-between gap-2 text-lx">
-        <h3 className="font-bold text-base leading-tight flex-1 text-[#1a1a2e]">
+      <div className="flex items-start justify-between gap-2">
+        <h3 className="font-bold text-base leading-tight flex-1 text-dark">
           {note.title}
         </h3>
         {!note.active && (
-          <span className="font-bold px-2 py-1 rounded-full flex-shrink-0 bg-[#1a1a2e] text-[#FFE66D]">
+          <span className="font-bold px-2 py-1 rounded-full flex-shrink-0 bg-dark text-accent">
             Archivada
           </span>
         )}
       </div>
 
-      <p className="flex-1 line-clamp-4 text-[#374151]">
+      <p className="flex-1 line-clamp-4 text-body">
         {note.content}
       </p>
 
       <div className="flex items-center justify-between mt-auto pt-2 border-t border-black/[0.08]">
-        <span className="text-xs text-[#9ca3af]">{dateStr}</span>
+        <span className="text-xs text-faint">{dateStr}</span>
 
         <div className="flex items-center gap-1">
           <button
@@ -46,21 +46,21 @@ export default function NoteCard({ note, onEdit, onToggle, onDelete }: Props) {
             className="p-2 rounded-lg transition-all hover:scale-110 bg-[rgba(0,0,0,0.06)]"
             title="Editar"
           >
-            <Pencil size={14} color="#374151" />
+            <Pencil size={14} color="var(--color-body)" />
           </button>
           <button
             onClick={() => onToggle(note)}
             className="p-2 rounded-lg transition-all hover:scale-110 bg-[rgba(0,0,0,0.06)]"
             title={note.active ? "Archivar" : "Desarchivar"}
           >
-            {note.active ? <Archive size={14} color="#374151" /> : <ArchiveRestore size={14} color="#374151" />}
+            {note.active ? <Archive size={14} color="var(--color-body)" /> : <ArchiveRestore size={14} color="var(--color-body)" />}
           </button>
           <button
             onClick={() => onDelete(note)}
             className="p-2 rounded-lg transition-all hover:scale-110 bg-[rgba(255,107,107,0.15)]"
             title="Eliminar"
           >
-            <Trash2 size={14} color="#FF6B6B" />
+            <Trash2 size={14} color="var(--color-primary)" />
           </button>
         </div>
       </div>

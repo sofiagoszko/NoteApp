@@ -3,7 +3,7 @@ package com.hirelens.noteapp.controllers;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.same;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -17,14 +17,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.util.List;
-import java.util.Optional;
 
-import org.apache.coyote.BadRequestException;
+import com.hirelens.noteapp.exceptions.BusinessException;
+import com.hirelens.noteapp.exceptions.ResourceNotFoundException;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.data.domain.PageImpl;
 import org.springframework.http.MediaType;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.JwtRequestPostProcessor;
@@ -37,7 +38,6 @@ import com.hirelens.noteapp.enums.Role;
 import com.hirelens.noteapp.models.Note;
 import com.hirelens.noteapp.models.User;
 import com.hirelens.noteapp.services.NoteService;
-import com.hirelens.noteapp.services.UserService;
 
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -48,9 +48,6 @@ class NoteControllerTest {
 
     @MockitoBean
     private NoteService noteService;
-
-    @MockitoBean
-    private UserService userService;
 
     /** Token de un usuario autenticado: subject = id, authority = ROLE_<role>. */
     private static JwtRequestPostProcessor asUser(long userId, String role) {
@@ -67,16 +64,16 @@ class NoteControllerTest {
     void getAllNotesReturnsNotesForAdmin() throws Exception {
         Note note = new Note(10L, "Titulo", "Contenido", null, null, true, null);
 
-        when(noteService.getAllNotes()).thenReturn(List.of(note));
+        when(noteService.getAllNotes(any())).thenReturn(new PageImpl<>(List.of(note)));
 
         mockMvc.perform(get("/api/notes/users").with(asUser(99L, "ADMIN")))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$[0].id").value(10))
-                .andExpect(jsonPath("$[0].title").value("Titulo"))
-                .andExpect(jsonPath("$[0].content").value("Contenido"))
-                .andExpect(jsonPath("$[0].active").value(true));
+                .andExpect(jsonPath("$.content[0].id").value(10))
+                .andExpect(jsonPath("$.content[0].title").value("Titulo"))
+                .andExpect(jsonPath("$.content[0].content").value("Contenido"))
+                .andExpect(jsonPath("$.content[0].active").value(true));
 
-        verify(noteService).getAllNotes();
+        verify(noteService).getAllNotes(any());
     }
 
     @Test
@@ -86,7 +83,7 @@ class NoteControllerTest {
                 .andExpect(jsonPath("$.success").value(false))
                 .andExpect(jsonPath("$.message").value("Acceso denegado"));
 
-        verify(noteService, never()).getAllNotes();
+        verify(noteService, never()).getAllNotes(any());
     }
 
     @Test
@@ -95,7 +92,7 @@ class NoteControllerTest {
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.success").value(false));
 
-        verify(noteService, never()).getAllNotes();
+        verify(noteService, never()).getAllNotes(any());
     }
 
     @Test
@@ -103,15 +100,14 @@ class NoteControllerTest {
         User user = new User(1L, "natalia", "natalia@mail.com", "encoded", Role.USER, List.of());
         Note note = new Note(10L, "Titulo", "Contenido", null, null, true, user);
 
-        when(userService.getUserById(1L)).thenReturn(Optional.of(user));
-        when(noteService.getActiveNotesByUser(1L, true)).thenReturn(List.of(note));
+        when(noteService.getNotesByUser(eq(1L), eq(true), any())).thenReturn(new PageImpl<>(List.of(note)));
 
         mockMvc.perform(get("/api/notes/users/1/active").param("active", "true").with(asUser(1L)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$[0].id").value(10))
-                .andExpect(jsonPath("$[0].active").value(true));
+                .andExpect(jsonPath("$.content[0].id").value(10))
+                .andExpect(jsonPath("$.content[0].active").value(true));
 
-        verify(noteService).getActiveNotesByUser(1L, true);
+        verify(noteService).getNotesByUser(eq(1L), eq(true), any());
     }
 
     @Test
@@ -119,27 +115,24 @@ class NoteControllerTest {
         User user = new User(1L, "natalia", "natalia@mail.com", "encoded", Role.USER, List.of());
         Note note = new Note(10L, "Titulo", "Contenido", null, null, true, user);
 
-        when(userService.getUserById(1L)).thenReturn(Optional.of(user));
-        when(noteService.getNotesByUser(1L)).thenReturn(List.of(note));
+        when(noteService.getNotesByUser(eq(1L), isNull(), any())).thenReturn(new PageImpl<>(List.of(note)));
 
         mockMvc.perform(get("/api/notes/users/1/active").with(asUser(1L)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$[0].id").value(10));
+                .andExpect(jsonPath("$.content[0].id").value(10));
 
-        verify(noteService).getNotesByUser(1L);
+        verify(noteService).getNotesByUser(eq(1L), isNull(), any());
     }
 
     @Test
     void getNotesReturnsNotFoundWhenUserDoesNotExist() throws Exception {
-        when(userService.getUserById(99L)).thenReturn(Optional.empty());
+        when(noteService.getNotesByUser(eq(99L), any(), any()))
+                .thenThrow(new ResourceNotFoundException("Usuario no encontrado"));
 
         mockMvc.perform(get("/api/notes/users/99/active").with(asUser(99L)))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.success").value(false))
                 .andExpect(jsonPath("$.message").value("Usuario no encontrado"));
-
-        verify(noteService, never()).getNotesByUser(any());
-        verify(noteService, never()).getActiveNotesByUser(any(), any(Boolean.class));
     }
 
     @Test
@@ -149,7 +142,7 @@ class NoteControllerTest {
                 .andExpect(jsonPath("$.success").value(false))
                 .andExpect(jsonPath("$.message").value("Acceso denegado"));
 
-        verify(noteService, never()).getNotesByUser(any());
+        verify(noteService, never()).getNotesByUser(any(), any(), any());
     }
 
     @Test
@@ -157,7 +150,7 @@ class NoteControllerTest {
         User user = new User(1L, "natalia", "natalia@mail.com", "encoded", Role.USER, List.of());
         Note note = new Note(10L, "Titulo", "Contenido", null, null, true, user);
 
-        when(noteService.getNoteForUser(10L, 1L)).thenReturn(Optional.of(note));
+        when(noteService.getNoteForUser(10L, 1L)).thenReturn(note);
 
         mockMvc.perform(get("/api/notes/users/1/notes/10").with(asUser(1L)))
                 .andExpect(status().isOk())
@@ -169,7 +162,7 @@ class NoteControllerTest {
 
     @Test
     void getNoteByIdReturnsNotFoundWhenNoteDoesNotBelongToUser() throws Exception {
-        when(noteService.getNoteForUser(99L, 1L)).thenReturn(Optional.empty());
+        when(noteService.getNoteForUser(99L, 1L)).thenThrow(new ResourceNotFoundException("Nota no encontrada"));
 
         mockMvc.perform(get("/api/notes/users/1/notes/99").with(asUser(1L)))
                 .andExpect(status().isNotFound())
@@ -192,8 +185,7 @@ class NoteControllerTest {
         User user = new User(1L, "natalia", "natalia@mail.com", "encoded", Role.USER, List.of());
         Note createdNote = new Note(10L, "Titulo", "Contenido", null, null, true, user);
 
-        when(userService.getUserById(1L)).thenReturn(Optional.of(user));
-        when(noteService.createNote(any(NoteDTONew.class), same(user))).thenReturn(createdNote);
+        when(noteService.createNote(eq(1L), any(NoteDTONew.class))).thenReturn(createdNote);
 
         mockMvc.perform(post("/api/notes/users/1/notes")
                         .with(asUser(1L))
@@ -210,7 +202,7 @@ class NoteControllerTest {
                 .andExpect(jsonPath("$.content").value("Contenido"));
 
         ArgumentCaptor<NoteDTONew> noteCaptor = ArgumentCaptor.forClass(NoteDTONew.class);
-        verify(noteService).createNote(noteCaptor.capture(), same(user));
+        verify(noteService).createNote(eq(1L), noteCaptor.capture());
         assertThat(noteCaptor.getValue().getTitle()).isEqualTo("Titulo");
         assertThat(noteCaptor.getValue().getContent()).isEqualTo("Contenido");
     }
@@ -252,9 +244,9 @@ class NoteControllerTest {
     @Test
     void editNoteReturnsOkWhenNoteExistsAndRequesterCanAccess() throws Exception {
         User user = new User(1L, "natalia", "natalia@mail.com", "encoded", Role.USER, List.of());
-        Note note = new Note(10L, "Viejo", "Contenido viejo", null, null, true, user);
+        Note note = new Note(10L, "Nuevo", "Contenido nuevo", null, null, true, user);
 
-        when(noteService.getNoteForUser(10L, 1L)).thenReturn(Optional.of(note));
+        when(noteService.editNote(eq(10L), eq(1L), any())).thenReturn(note);
 
         mockMvc.perform(put("/api/notes/users/1/notes/10")
                         .with(asUser(1L))
@@ -272,14 +264,15 @@ class NoteControllerTest {
                 .andExpect(jsonPath("$.data.content").value("Contenido nuevo"));
 
         ArgumentCaptor<NoteDTOEdit> noteCaptor = ArgumentCaptor.forClass(NoteDTOEdit.class);
-        verify(noteService).editNote(eq(10L), noteCaptor.capture());
+        verify(noteService).editNote(eq(10L), eq(1L), noteCaptor.capture());
         assertThat(noteCaptor.getValue().getTitle()).isEqualTo("Nuevo");
         assertThat(noteCaptor.getValue().getContent()).isEqualTo("Contenido nuevo");
     }
 
     @Test
     void editNoteReturnsNotFoundWhenNoteDoesNotBelongToUser() throws Exception {
-        when(noteService.getNoteForUser(10L, 1L)).thenReturn(Optional.empty());
+        when(noteService.editNote(eq(10L), eq(1L), any()))
+                .thenThrow(new ResourceNotFoundException("Nota no encontrada"));
 
         mockMvc.perform(put("/api/notes/users/1/notes/10")
                         .with(asUser(1L))
@@ -292,18 +285,11 @@ class NoteControllerTest {
                                 """))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.message").value("Nota no encontrada"));
-
-        verify(noteService, never()).editNote(any(), any());
     }
 
     @Test
     void editNoteReturnsBadRequestWhenServiceRejectsEdit() throws Exception {
-        User user = new User(1L, "natalia", "natalia@mail.com", "encoded", Role.USER, List.of());
-        Note note = new Note(10L, "Viejo", "Contenido viejo", null, null, true, user);
-
-        when(noteService.getNoteForUser(10L, 1L)).thenReturn(Optional.of(note));
-        org.mockito.Mockito.doThrow(new BadRequestException("Nota no encontrada"))
-                .when(noteService).editNote(any(), any());
+        when(noteService.editNote(any(), any(), any())).thenThrow(new BusinessException("Edición rechazada"));
 
         mockMvc.perform(put("/api/notes/users/1/notes/10")
                         .with(asUser(1L))
@@ -322,14 +308,14 @@ class NoteControllerTest {
         User user = new User(1L, "natalia", "natalia@mail.com", "encoded", Role.USER, List.of());
         Note note = new Note(10L, "Titulo", "Contenido", null, null, true, user);
 
-        when(noteService.getNoteForUser(10L, 1L)).thenReturn(Optional.of(note));
+        when(noteService.toggleActive(10L, 1L)).thenReturn(note);
 
         mockMvc.perform(patch("/api/notes/users/1/notes/10/toggle-active").with(asUser(1L)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true))
                 .andExpect(jsonPath("$.message").value("estado de la nota actualizado"));
 
-        verify(noteService).editStatusNote(10L);
+        verify(noteService).toggleActive(10L, 1L);
     }
 
     @Test
@@ -337,13 +323,13 @@ class NoteControllerTest {
         User user = new User(1L, "natalia", "natalia@mail.com", "encoded", Role.USER, List.of());
         Note note = new Note(10L, "Titulo", "Contenido", null, null, true, user);
 
-        when(noteService.getNoteForUser(10L, 1L)).thenReturn(Optional.of(note));
+        when(noteService.deleteNote(10L, 1L)).thenReturn(note);
 
         mockMvc.perform(delete("/api/notes/users/1/notes/10").with(asUser(1L)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true))
                 .andExpect(jsonPath("$.message").value("Nota eliminada"));
 
-        verify(noteService).deleteNote(10L);
+        verify(noteService).deleteNote(10L, 1L);
     }
 }
