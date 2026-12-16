@@ -87,7 +87,7 @@ them doesn't bust the build cache.
 ### CI (GitHub Actions)
 `.github/workflows/ci.yml` runs on PRs to and pushes on `dev`/`main`: backend tests; frontend lint, tests, build and a
 blocking `npm audit --omit=dev --audit-level=high`; `docker compose config` for both stacks with dummy secrets. It never
-deploys. `.github/dependabot.yml` opens PRs against `dev`.
+deploys.
 
 ### CI/CD (Jenkins)
 Root `Jenkinsfile` is a declarative pipeline on a **Windows** agent with Git/Docker/Java/Node on PATH
@@ -118,7 +118,7 @@ the Jenkinsfile) poll `docker inspect` for the `db` container's `healthy` state,
 `/actuator/health` and the frontend root, dumping `docker compose logs --tail=100` before throwing.
 Changing ports, credential ids or the env-file layout means editing the Jenkinsfile's `Configurar entorno
 Docker` script, the `.env.*.example` templates and the README table together.
-See the README's "Jenkins" section for local-Jenkins setup (runs on `:8081` — `:8080`/`:8082` are the app).
+See `docs/JENKINS.md` for local-Jenkins setup (runs on `:8081` — `:8080`/`:8082` are the app).
 
 ## Configuration you must provide
 
