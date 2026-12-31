@@ -1,6 +1,11 @@
 # NoteApp
  
 Aplicación web para crear, editar, archivar y filtrar notas personales: API REST en Spring Boot y SPA en React.
+
+**Demo:** [note-app-self-tau.vercel.app](https://note-app-self-tau.vercel.app)
+
+> El backend usa un plan gratuito que se suspende tras 15 minutos sin uso: el primer ingreso puede demorar un minuto o
+> más. Si falla, esperá un momento y reintentá.
  
 ## Funcionalidades
 
@@ -171,6 +176,7 @@ NoteApp/
     ├── Dockerfile
     ├── docker-compose.yml     
     ├── nginx.conf
+    ├── vercel.json            ← deploy en Vercel: proxy de /api y cabeceras
     ├── .env.example
     └── src/
         ├── api/               ← único acceso a la API (cliente HTTP, CSRF, errores)
@@ -452,3 +458,24 @@ automáticamente un usuario administrador. Si no se define, no se crea ninguno.
 El pipeline de Jenkins valida todas las ramas. En `dev` y `main` además construye las imágenes, levanta el stack con
 Docker Compose y comprueba que responda; en `main` también publica un Release en GitHub. La instalación, las
 credenciales, la configuración del job y el webhook están en [docs/JENKINS.md](docs/JENKINS.md).
+
+Ese deploy es local, en la máquina de Jenkins. La demo pública se despliega aparte, como se explica a continuación.
+
+---
+
+## Despliegue en la nube
+
+| Parte | Servicio |
+|-------|----------|
+| Frontend | [Vercel](https://vercel.com) |
+| Backend | [Render](https://render.com) |
+| Base de datos | [TiDB Cloud Starter](https://tidbcloud.com), compatible con MySQL |
+
+```
+Navegador -> Vercel (SPA) ──/api/* -> Render (API) -> TiDB Cloud
+```
+
+El navegador solo se comunica con Vercel, que reenvía `/api` a Render. Así el frontend y la API comparten origen, algo
+necesario para que funcione la cookie de sesión. Es el mismo papel que cumple nginx en Docker.
+
+Vercel y Render vuelven a desplegar con cada push a `main`.
